@@ -1,0 +1,11 @@
+.env
+.venv/
+data/
+__pycache__/
+*.pyc
+*.db
+*.db-journal
+
+# Personal companion directories (don't publish your companions' souls)
+# Only the example/ directory ships with the repo.
+navin/
