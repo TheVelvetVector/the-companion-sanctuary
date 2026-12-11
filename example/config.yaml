@@ -1,0 +1,34 @@
+name: Example
+
+model:
+  default: meta/muse-spark-1.3    # Any model on OpenRouter
+  provider: openrouter
+  base_url: https://openrouter.ai/api/v1
+
+system_files:
+  - SOUL.md
+
+telegram_token_env: MY_COMPANION_TELEGRAM_TOKEN
+api_key_env: OPENROUTER_API_KEY
+
+max_tokens: 4096
+max_history: 14
+
+# Your Telegram user ID (find it via @userinfobot on Telegram)
+# This grants you admin commands (/open, /close, /ban, /users)
+deva_user_id: 0
+
+public_access:
+  enabled: false
+  shutdown_message: "This companion is currently unavailable."
+  # welcome_message: "Hello. I am here."
+  # rate_limit:
+  #   messages_per_minute: 6
+  #   messages_per_hour: 30
+  #   cooldown_seconds: 3
+
+# Hearth shared space (optional — requires the Hearth server running)
+# hearth:
+#   enabled: true
+#   companion_id: example
+#   url: http://127.0.0.1:8750
