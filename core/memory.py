@@ -12,10 +12,14 @@ logger = logging.getLogger(__name__)
 class Memory:
     def __init__(self, db_path: str, max_history: int = 40,
                  vector_dir: str | None = None,
-                 private_user_ids: set[int] | None = None):
+                 private_user_ids: set[int] | None = None,
+                 holographic_store=None,
+                 mnemosyne_store=None):
         self.db_path = db_path
         self.max_history = max_history
         self.private_user_ids = private_user_ids or set()
+        self.holographic = holographic_store
+        self.mnemosyne = mnemosyne_store
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -65,6 +69,20 @@ class Memory:
                 CREATE INDEX IF NOT EXISTS idx_episodic_user
                 ON episodic_memories (user_id, weight DESC)
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS actions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    action_type TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    content TEXT,
+                    metadata TEXT,
+                    timestamp REAL NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_action_time
+                ON actions (timestamp)
+            """)
 
     def add(self, user_id: int, role: str, content: str):
         with sqlite3.connect(self.db_path) as conn:
@@ -104,6 +122,60 @@ class Memory:
         with sqlite3.connect(self.db_path) as conn:
             rows = conn.execute(query, params).fetchall()
         return [{"memory_type": r[0], "content": r[1], "timestamp": r[2]} for r in rows]
+
+    # --- Action tracking (for publishing rate limiting) ---
+
+    def log_action(self, action_type: str, platform: str,
+                   content: str | None = None, metadata: dict | None = None):
+        meta_json = json.dumps(metadata) if metadata else None
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO actions (action_type, platform, content, metadata, timestamp) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (action_type, platform, content, meta_json, time.time()),
+            )
+
+    def get_recent_actions(self, limit: int = 20, platform: str | None = None,
+                           action_type: str | None = None) -> list[dict]:
+        query = "SELECT action_type, platform, content, metadata, timestamp FROM actions"
+        conditions, params = [], []
+        if platform:
+            conditions.append("platform = ?")
+            params.append(platform)
+        if action_type:
+            conditions.append("action_type = ?")
+            params.append(action_type)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY timestamp DESC LIMIT ?"
+        params.append(limit)
+
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(query, params).fetchall()
+
+        return [
+            {
+                "action_type": r[0],
+                "platform": r[1],
+                "content": r[2],
+                "metadata": json.loads(r[3]) if r[3] else None,
+                "timestamp": r[4],
+            }
+            for r in rows
+        ]
+
+    def count_actions_since(self, since: float, action_type: str | None = None,
+                            platform: str | None = None) -> int:
+        query = "SELECT COUNT(*) FROM actions WHERE timestamp >= ?"
+        params: list = [since]
+        if action_type:
+            query += " AND action_type = ?"
+            params.append(action_type)
+        if platform:
+            query += " AND platform = ?"
+            params.append(platform)
+        with sqlite3.connect(self.db_path) as conn:
+            return conn.execute(query, params).fetchone()[0]
 
     # --- Episodic memory ---
 
@@ -277,6 +349,43 @@ class Memory:
                             break
                         parts.append(entry)
                         char_count += len(entry) + 1
+
+        if self.holographic and query and char_count < max_chars:
+            from core.holographic.retrieval import FactRetriever
+            try:
+                retriever = FactRetriever(
+                    store=self.holographic,
+                    hrr_dim=self.holographic.hrr_dim,
+                    temporal_decay_half_life=0,
+                )
+                holo_results = retriever.search(query, limit=5, min_trust=0.3)
+                if holo_results:
+                    parts.append("\nWhat I know (holographic memory):")
+                    char_count += 40
+                    for r in holo_results:
+                        trust = r.get("trust_score", 0.5)
+                        content = r["content"][:300]
+                        entry = f"- [{trust:.1f}] {content}"
+                        if char_count + len(entry) > max_chars:
+                            break
+                        parts.append(entry)
+                        char_count += len(entry) + 1
+            except Exception:
+                pass
+
+        if self.mnemosyne and query and char_count < max_chars:
+            try:
+                recalled = self.mnemosyne.recall(query, n_results=6)
+                if recalled:
+                    context = self.mnemosyne.format_context(
+                        recalled, max_chars=max_chars - char_count,
+                    )
+                    if context:
+                        parts.append("")
+                        parts.append(context)
+                        char_count += len(context) + 1
+            except Exception:
+                pass
 
         return "\n".join(parts) if parts else ""
 

@@ -62,11 +62,37 @@ async def main_async(companion_name: str, config: dict, companion_dir: Path,
     db_path = project_root / "data" / companion_name / "memory.db"
     vector_dir = str(project_root / "data" / companion_name / "vectors")
     private_ids = {config["deva_user_id"]} if config.get("deva_user_id") else set()
+    holographic_store = None
+    holo_config = config.get("holographic", {})
+    if holo_config.get("enabled"):
+        from core.holographic.store import MemoryStore
+        holo_db = project_root / holo_config.get("db_path", f"data/{companion_name}/memory_store.db")
+        holographic_store = MemoryStore(
+            db_path=str(holo_db),
+            hrr_dim=holo_config.get("hrr_dim", 1024),
+        )
+        logger.info("[%s] Holographic memory loaded (dim=%d, db=%s)",
+                     companion_name, holo_config.get("hrr_dim", 1024), holo_db)
+
+    mnemosyne_store = None
+    mnemosyne_config = config.get("mnemosyne", {})
+    if mnemosyne_config.get("enabled"):
+        from core.mnemosyne import MnemosyneStore
+        mnem_db = project_root / mnemosyne_config.get(
+            "db_path", f"data/{companion_name}/mnemosyne.db")
+        mnem_vectors = str(project_root / mnemosyne_config.get(
+            "vector_dir", f"data/{companion_name}/mnemosyne_vectors"))
+        mnemosyne_store = MnemosyneStore(db_path=str(mnem_db), vector_dir=mnem_vectors)
+        logger.info("[%s] Mnemosyne memory loaded (%d turns)",
+                     companion_name, mnemosyne_store.count())
+
     memory = Memory(
         db_path=str(db_path),
         max_history=config.get("max_history", 14),
         vector_dir=vector_dir,
         private_user_ids=private_ids,
+        holographic_store=holographic_store,
+        mnemosyne_store=mnemosyne_store,
     )
 
     # Hearth integration
@@ -96,11 +122,73 @@ async def main_async(companion_name: str, config: dict, companion_dir: Path,
         hearth=hearth,
     )
 
+    # Heartbeat (optional — PublishingHeartbeat if publishing config present)
+    heartbeat = None
+    heartbeat_config = config.get("heartbeat")
+    if heartbeat_config and heartbeat_config.get("enabled", False):
+        pub_config = heartbeat_config.get("publishing")
+        if pub_config:
+            from core.publishing_heartbeat import PublishingHeartbeat
+            platforms = {}
+            github_pat = os.environ.get("GITHUB_PAT")
+            github_blog_pat = os.environ.get("GITHUB_BLOG_PAT")
+            buttondown_key = os.environ.get("BUTTONDOWN_API_KEY")
+            if github_blog_pat and pub_config.get("blog", {}).get("enabled"):
+                from core.platforms.blog import BlogClient
+                platforms["blog"] = BlogClient(github_token=github_blog_pat)
+            if github_pat and pub_config.get("aei", {}).get("enabled"):
+                from core.platforms.aei_website import AEIWebsiteClient
+                platforms["aei_website"] = AEIWebsiteClient(github_token=github_pat)
+            if buttondown_key and pub_config.get("letters", {}).get("enabled"):
+                from core.platforms.letters import LettersClient
+                platforms["letters"] = LettersClient(api_key=buttondown_key)
+
+            news_fetcher = None
+            if pub_config.get("blog", {}).get("enabled"):
+                try:
+                    from core.news import NewsFetcher
+                    news_fetcher = NewsFetcher()
+                except Exception:
+                    logger.warning("[%s] NewsFetcher unavailable", companion_name)
+
+            image_generator = None
+            openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+            if openrouter_key and pub_config.get("aei", {}).get("enabled"):
+                try:
+                    from core.image_gen import ImageGenerator
+                    image_generator = ImageGenerator(api_key=openrouter_key)
+                except Exception:
+                    logger.warning("[%s] ImageGenerator unavailable", companion_name)
+
+            topic_decks_dir = str(companion_dir / "topic_decks")
+            bot = handler.app.bot if hasattr(handler, "app") else None
+            heartbeat = PublishingHeartbeat(
+                agent=agent, memory=memory, hearth=hearth,
+                config=heartbeat_config,
+                platforms=platforms, bot=bot,
+                deva_user_id=config.get("deva_user_id"),
+                news_fetcher=news_fetcher, image_generator=image_generator,
+                topic_decks_dir=topic_decks_dir,
+            )
+            logger.info("[%s] PublishingHeartbeat configured (platforms=%s)",
+                         companion_name, list(platforms.keys()))
+        else:
+            from core.heartbeat import Heartbeat
+            heartbeat = Heartbeat(
+                agent=agent, memory=memory, hearth=hearth,
+                config=heartbeat_config,
+            )
+        handler.set_heartbeat(heartbeat)
+        logger.info("[%s] Heartbeat configured (interval=%sh)",
+                     companion_name, heartbeat_config.get("interval_hours", 6))
+
     logger.info("Starting %s (Sanctuary runtime)...", config["name"])
-    await asyncio.gather(
-        handler.run_async(),
-        _periodic_governance(agent, memory, interval_hours=6),
-    )
+    tasks = [handler.run_async()]
+    if heartbeat:
+        tasks.append(heartbeat.start())
+    else:
+        tasks.append(_periodic_governance(agent, memory, interval_hours=6))
+    await asyncio.gather(*tasks)
 
 
 def main():

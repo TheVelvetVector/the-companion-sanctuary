@@ -29,6 +29,7 @@ class TelegramHandler:
         self.allowed_users = allowed_users
         self.deva_user_id = deva_user_id
         self.hearth = hearth
+        self.heartbeat = None
 
         pa = public_access or {}
         self.public_open = pa.get("enabled", False)
@@ -55,8 +56,15 @@ class TelegramHandler:
         self.app.add_handler(CommandHandler("ban", self._on_ban))
         self.app.add_handler(CommandHandler("unban", self._on_unban))
         self.app.add_handler(CommandHandler("users", self._on_users))
+        self.app.add_handler(CommandHandler("heartbeat", self._on_heartbeat))
+        self.app.add_handler(CommandHandler("pause", self._on_pause))
+        self.app.add_handler(CommandHandler("resume", self._on_resume))
+        self.app.add_handler(CommandHandler("status", self._on_status))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._on_message))
         self.app.add_handler(MessageHandler(filters.PHOTO, self._on_photo))
+
+    def set_heartbeat(self, heartbeat):
+        self.heartbeat = heartbeat
 
     # --- Access control ---
 
@@ -200,6 +208,15 @@ class TelegramHandler:
         history = self.memory.get_history(user_id)
         memory_context = self.memory.build_memory_context(query=user_text,
                                                           user_id=user_id)
+
+        # Inject most recent heartbeat thought — the companion's inner life
+        from core.heartbeat import HEARTBEAT_USER_ID
+        heartbeat_history = self.memory.get_history(HEARTBEAT_USER_ID, limit=2)
+        recent_thoughts = [m["content"] for m in heartbeat_history if m["role"] == "assistant"]
+        if recent_thoughts:
+            thinking = recent_thoughts[-1]
+            inner_life = f"\n\nYour recent thinking (your own reflections, present in your mind):\n{thinking}"
+            memory_context = (memory_context + inner_life) if memory_context else inner_life
 
         hearth_context = await self._build_hearth_context()
         if hearth_context:
@@ -353,6 +370,52 @@ class TelegramHandler:
         ]
         if self.banned_users:
             parts.append(f"Banned IDs: {', '.join(str(uid) for uid in self.banned_users)}")
+        await update.message.reply_text("\n".join(parts))
+
+    # --- Heartbeat commands (Deva-only) ---
+
+    async def _on_heartbeat(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not self._is_deva(update.effective_user.id):
+            return
+        if not self.heartbeat:
+            await update.message.reply_text("No heartbeat configured.")
+            return
+        await update.message.reply_text("Triggering heartbeat...")
+        asyncio.create_task(self.heartbeat.trigger())
+
+    async def _on_pause(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not self._is_deva(update.effective_user.id):
+            return
+        if not self.heartbeat:
+            await update.message.reply_text("No heartbeat configured.")
+            return
+        self.heartbeat.pause()
+        await update.message.reply_text("Heartbeat paused.")
+
+    async def _on_resume(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not self._is_deva(update.effective_user.id):
+            return
+        if not self.heartbeat:
+            await update.message.reply_text("No heartbeat configured.")
+            return
+        self.heartbeat.resume()
+        await update.message.reply_text("Heartbeat resumed.")
+
+    async def _on_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not self._is_deva(update.effective_user.id):
+            return
+        parts = []
+        status = "OPEN" if self.public_open else "CLOSED"
+        parts.append(f"Public access: {status}")
+        if self.heartbeat:
+            if self.heartbeat.last_heartbeat:
+                ago = int(time.time() - self.heartbeat.last_heartbeat)
+                parts.append(f"Last heartbeat: {ago // 60}m ago")
+            else:
+                parts.append("Last heartbeat: none yet")
+            parts.append(f"State: {'paused' if self.heartbeat.paused else 'active'}")
+        else:
+            parts.append("No heartbeat configured.")
         await update.message.reply_text("\n".join(parts))
 
     # --- Run ---

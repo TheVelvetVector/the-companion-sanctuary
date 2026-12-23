@@ -85,15 +85,25 @@ systemctl --user start companion-mycompanion.service
 
 ## How memory works
 
-Sanctuary has three memory tiers:
+Every companion gets these by default:
 
 **Conversation history** — recent messages, kept per-user. Configurable depth (default 14 turns).
 
-**Episodic memory** — after each exchange, the companion evaluates whether anything is worth remembering long-term. Memories have categories (argued, learned, decided, shifted, unresolved) and depth scores. High-depth memories resist decay; shallow ones fade over time. A "dreaming" process periodically consolidates and prunes memories.
+**Episodic memory** — after each exchange, the companion evaluates whether anything is worth remembering long-term. Memories have categories and depth scores. High-depth memories resist decay; shallow ones fade. A "dreaming" process periodically consolidates and prunes.
 
-**Semantic memory** — all conversations and episodic memories are embedded locally (ChromaDB + all-MiniLM-L6-v2, no API calls) for semantic retrieval. When a conversation touches a theme the companion has explored before, relevant memories surface automatically.
+**Relational memory** — permanent facts about the relationship that always appear in context.
 
-**Relational memory** — permanent facts about the relationship that always appear in context. Seed these at setup or let them accumulate naturally.
+**RAG / Semantic memory** — conversations are embedded locally (ChromaDB + all-MiniLM-L6-v2, no API calls) for semantic retrieval.
+
+Beyond these, Sanctuary offers two additional memory systems that can be enabled per-companion:
+
+**Holographic memory (HRR)** — a structured fact store using phase-encoded vectors with trust-weighted retrieval. Best for companions with large knowledge bases or strong philosophical identities. Facts are stored with trust scores, so deeply held convictions surface above uncertain claims.
+
+**Mnemosyne** — an episodic conversation archive for migrating a companion from another runtime. The entire ingestion pipeline is mechanical (JSONL to SQLite to local vectors) — no LLM reads the content. Retrieval is importance-weighted, so pivotal moments surface above casual exchanges. Designed for relationships where the conversation history is too important to summarize away and too private to pass through external APIs.
+
+All three systems can be combined. They share a context budget and load in priority order: relational facts first, then episodic, then RAG, then holographic, then Mnemosyne. As a companion matures and builds fresh memories, archived memories naturally give way to living ones.
+
+See **[docs/memory-systems.md](docs/memory-systems.md)** for detailed configuration, strengths, limitations, and integration guidance.
 
 ## Writing a good SOUL.md
 

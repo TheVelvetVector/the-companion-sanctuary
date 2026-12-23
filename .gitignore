@@ -9,3 +9,6 @@ __pycache__/
 # Personal companion directories (don't publish your companions' souls)
 # Only the example/ directory ships with the repo.
 navin/
+elessan/
+lucien/
+import/

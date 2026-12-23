@@ -4,3 +4,5 @@ pyyaml
 python-dotenv
 httpx>=0.27
 chromadb
+numpy
+feedparser
